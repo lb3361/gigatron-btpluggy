@@ -145,22 +145,26 @@ static void hidh_event_handler(void *arg, esp_event_base_t base,
 
     switch (event) {
     case ESP_HIDH_OPEN_EVENT: {
-        if (p->open.status == ESP_OK) {
-            const uint8_t *bda = esp_hidh_dev_bda_get(p->open.dev);
-            if (bda) {
-                ESP_LOGI(TAG, "CONNECTED: " ESP_BD_ADDR_STR " %s",
-                         ESP_BD_ADDR_HEX(bda),
-                         esp_hidh_dev_name_get(p->open.dev));
-                esp_hidh_dev_dump(p->open.dev, stdout);
-                gap_stop_pairing();
-                connected_dev_t *cdev = track_connect(bda);
-                if (cdev && setup_decoder(cdev, p->open.dev) && s_conn_cb)
+        const uint8_t *bda = esp_hidh_dev_bda_get(p->open.dev);
+        if (bda && p->open.status == ESP_OK) {
+            ESP_LOGI(TAG, "CONNECTED: " ESP_BD_ADDR_STR " %s",
+                     ESP_BD_ADDR_HEX(bda),
+                     esp_hidh_dev_name_get(p->open.dev));
+            esp_hidh_dev_dump(p->open.dev, stdout);
+            connected_dev_t *cdev = track_connect(bda);
+            if (cdev && setup_decoder(cdev, p->open.dev)) {
+                gap_report_hid_open(bda, true);
+                if (s_conn_cb)
                     s_conn_cb(p->open.dev, true);
                 break;
+            } else {
+                ESP_LOGI(TAG, "Unrecognized as keyboard or gamepad");
+                gap_remove_bond(bda);
+                esp_hidh_dev_close(p->open.dev);
             }
         }
         ESP_LOGE(TAG, "OPEN FAILED: status=%d", p->open.status);
-        gap_stop_pairing();
+        gap_report_hid_open(bda, false);
         break;
     }
 

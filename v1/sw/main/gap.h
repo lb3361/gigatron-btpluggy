@@ -18,11 +18,15 @@ typedef void (*gap_event_cb_t)(gap_event_t event, void *param);
 esp_err_t gap_init(gap_event_cb_t callback);
 
 /* Enter pairing mode for timeout_seconds. Scans for keyboards/gamepads,
- * connects, pairs, bonds. */
-esp_err_t gap_start_pairing(uint32_t timeout_seconds);
+ * connects, pairs, bonds. If already pairing, resets the timeout. */
+void gap_start_pairing(uint32_t timeout_seconds);
+
+/* Called by hid layer when ESP_HIDH_OPEN_EVENT arrives (success or failure).
+ * bda may be NULL when the stack could not identify the device. */
+void gap_report_hid_open(const uint8_t *bda, bool success);
 
 /* Exit pairing mode early. */
-esp_err_t gap_stop_pairing(void);
+void gap_stop_pairing(void);
 
 /* True if currently in pairing mode. */
 bool gap_is_pairing_active(void);
@@ -54,3 +58,6 @@ void gap_device_name(const uint8_t *bda, char *name, int size);
 
 /* Remove all bonded devices. */
 esp_err_t gap_clear_all_bonds(void);
+
+/* Remove the bond of a single device (both transports; no-op if not bonded). */
+void gap_remove_bond(const uint8_t *bda);

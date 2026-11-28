@@ -25,15 +25,17 @@ static const char *TAG = "GAP";
 
 static volatile enum gap_state_t {
     S_IDLE,                     /* accepting connections from bonded bt device */
-    S_RECONNECTING,             /* reconnecting already bonded ble device */
-    S_PAIRING,                  /* scanning with the intention to pair */
-    S_CONNECTING                /* connecting with the intention to pair */
+    S_PAIRING                   /* scanning/connecting with the intention to pair */
 } s_state;
 
 static gap_event_cb_t s_event_cb;
 static esp_timer_handle_t s_pairing_timer;
 static TaskHandle_t s_scan_task_handle;
 static int s_pause_ble_scans;
+
+/* open-result handshake, see gap_report_hid_open() */
+static volatile bool s_open_done;
+static uint8_t s_open_bda[6];
 
 /* ── scan results ──────────────────────────────────────────────────── */
 
@@ -330,6 +332,10 @@ static void ble_gap_event_handler(esp_gap_ble_cb_event_t event,
         xSemaphoreGive(s_ble_params_sem);
         break;
 
+    case ESP_GAP_BLE_SCAN_STOP_COMPLETE_EVT:
+        xSemaphoreGive(s_ble_scan_sem);
+        break;
+
     case ESP_GAP_BLE_SCAN_RESULT_EVT: {
         struct ble_scan_result_evt_param *sr = &param->scan_rst;
         switch (sr->search_evt) {
@@ -343,6 +349,11 @@ static void ble_gap_event_handler(esp_gap_ble_cb_event_t event,
                          ESP_BD_ADDR_HEX(sr->bda), name_str);
                 add_scan_result(sr->bda, ESP_HID_TRANSPORT_BLE,
                                 sr->ble_addr_type, name_str, sr->rssi);
+                if (s_state != S_PAIRING) {
+                    /* Reconnect scan: no need to see more, connect right away.
+                     * The SCAN_STOP_COMPLETE_EVT handler gives s_ble_scan_sem. */
+                    esp_ble_gap_stop_scanning();
+                }
 
             } else if (s_state == S_PAIRING) {
 
@@ -465,6 +476,8 @@ static esp_ble_scan_params_t s_ble_scan_params = {
 static void do_scan(uint32_t seconds, esp_bt_mode_t mode)
 {
 #if CONFIG_BT_BLE_ENABLED
+    while (xSemaphoreTake(s_ble_scan_sem, 0) == pdTRUE);
+    while (xSemaphoreTake(s_ble_params_sem, 0) == pdTRUE);
     if (mode == ESP_BT_MODE_BTDM || mode == ESP_BT_MODE_BLE) {
         ESP_LOGI(TAG, "BLE scan %"PRIu32"s ...", seconds);
         esp_err_t ret = esp_ble_gap_set_scan_params(&s_ble_scan_params);
@@ -481,6 +494,7 @@ static void do_scan(uint32_t seconds, esp_bt_mode_t mode)
     }
 #endif
 #if CONFIG_BT_HID_HOST_ENABLED
+    while (xSemaphoreTake(s_bt_scan_sem, 0) == pdTRUE);
     if (mode == ESP_BT_MODE_BTDM || mode == ESP_BT_MODE_CLASSIC_BT) {
         ESP_LOGI(TAG, "BT Classic scan %"PRIu32"s ...", seconds);
         esp_err_t ret = esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY,
@@ -518,26 +532,31 @@ static void connect_scan_results(void)
                  r->transport == ESP_HID_TRANSPORT_BT ? "BT" : "BLE",
                  ESP_BD_ADDR_HEX(r->bda));
 
-        /* Stop pairing */
-        esp_timer_stop(s_pairing_timer);
 #if CONFIG_BT_HID_HOST_ENABLED
-        if (s_state == S_PAIRING)
-            if (r->transport == ESP_HID_TRANSPORT_BT && is_bt_bonded(r->bda))
-               esp_bt_gap_remove_bond_device(r->bda);
+        if (s_state == S_PAIRING &&
+            r->transport == ESP_HID_TRANSPORT_BT && is_bt_bonded(r->bda))
+            esp_bt_gap_remove_bond_device(r->bda);
 #endif
-        /* Adjust state */
-        s_state = (s_state == S_PAIRING) ? S_CONNECTING : S_RECONNECTING;
-        
-        /* Open hid device */
-        /* For BLE, esp_hidh_dev_open blocks until done.
-         * For BT Classic, it returns immediately and connection proceeds async. */
+        /* Space out connection attempts */
         vTaskDelay(pdMS_TO_TICKS(500));
-        esp_hidh_dev_t *dev = esp_hidh_dev_open(r->bda, r->transport,
-                                                r->ble_addr_type);
-        if (dev == NULL) {
-            ESP_LOGE(TAG, "Failed to open device");
+
+        /* esp_hidh_dev_open is synchronous for BLE: non-NULL means connected.
+         * For BT Classic it returns immediately; the outcome arrives later
+         * through gap_report_hid_open(), or never if the pairing timer fires. */
+        if (r->transport == ESP_HID_TRANSPORT_BT) {
+            memcpy(s_open_bda, r->bda, 6);
+            s_open_done = false;
+            if (esp_hidh_dev_open(r->bda, r->transport, r->ble_addr_type) == NULL)
+                continue;
+            while (s_state == S_PAIRING && !s_open_done)
+                vTaskDelay(pdMS_TO_TICKS(100));
+            if (s_state != S_PAIRING)
+                break;  /* connected, or pairing ended by timer/button */
+            /* open failed for this bda -> try next result */
         } else {
-            break; // Connect one by one.
+            if (esp_hidh_dev_open(r->bda, r->transport, r->ble_addr_type) == NULL)
+                continue;
+            break;
         }
     }
 }
@@ -545,9 +564,7 @@ static void connect_scan_results(void)
 static void scan_task(void *arg)
 {
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(500));
-        if (s_state == S_CONNECTING || s_state == S_RECONNECTING)
-            continue;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
         clear_scan_results();
         if (s_state == S_PAIRING)
             do_scan(6, ESP_BT_MODE_BTDM);
@@ -635,21 +652,15 @@ esp_err_t gap_init(gap_event_cb_t callback)
     return ESP_OK;
 }
 
-esp_err_t gap_start_pairing(uint32_t timeout_seconds)
+void gap_start_pairing(uint32_t timeout_seconds)
 {
-    switch (s_state) {
-    case S_PAIRING:
+    if (s_state == S_PAIRING) {
         /* Already pairing — reset timer */
         esp_timer_stop(s_pairing_timer);
         esp_timer_start_once(s_pairing_timer, timeout_seconds * 1000000ULL);
         ESP_LOGI(TAG, "Pairing timer reset to %"PRIu32"s", timeout_seconds);
-        return ESP_OK;
-
-    default: // S_{RE}CONNECTING
-        /* Cannot do this now. Come back. */
-        return ESP_FAIL;
-        
-    case S_IDLE:
+        return;
+    } else {
         s_state = S_PAIRING;
         esp_timer_start_once(s_pairing_timer, timeout_seconds * 1000000ULL);
 #if CONFIG_BT_HID_HOST_ENABLED
@@ -662,15 +673,19 @@ esp_err_t gap_start_pairing(uint32_t timeout_seconds)
         if (s_event_cb) s_event_cb(GAP_EVT_PAIRING_START, NULL);
         /* Wake the scan task */
         xTaskNotifyGive(s_scan_task_handle);
-        return ESP_OK;
     }
 }
 
-esp_err_t gap_stop_pairing(void)
+void gap_report_hid_open(const uint8_t *bda, bool success)
 {
-    if (s_state == S_IDLE) {
-        return ESP_OK;
-    }
+    if (success && s_state == S_PAIRING)
+        gap_stop_pairing();
+    if (bda && memcmp(bda, s_open_bda, 6) == 0)
+        s_open_done = true;
+}
+
+void gap_stop_pairing(void)
+{
     if (s_state == S_PAIRING) {
         esp_timer_stop(s_pairing_timer);
 #if CONFIG_BT_HID_HOST_ENABLED
@@ -684,16 +699,15 @@ esp_err_t gap_stop_pairing(void)
         esp_ble_gap_stop_scanning();
 #endif
         ESP_LOGI(TAG, ">>> PAIRING MODE ENDED <<<");
+        s_state = S_IDLE;
+        if (s_event_cb)
+            s_event_cb(GAP_EVT_PAIRING_END, NULL);
     }
-    s_state = S_IDLE;
-    if (s_event_cb)
-        s_event_cb(GAP_EVT_PAIRING_END, NULL);
-    return ESP_OK;
 }
 
 bool gap_is_pairing_active(void)
 {
-    return s_state >= S_PAIRING;
+    return s_state == S_PAIRING;
 }
 
 int gap_get_bonded_count(void)
@@ -764,6 +778,19 @@ int gap_list_devices(gap_device_info_t *list, int max)
     }
 #endif
     return n;
+}
+
+void gap_remove_bond(const uint8_t *bda)
+{
+    ESP_LOGW(TAG, "Removing bond of " ESP_BD_ADDR_STR, ESP_BD_ADDR_HEX(bda));
+#if CONFIG_BT_HID_HOST_ENABLED
+    if (is_bt_bonded(bda))
+        esp_bt_gap_remove_bond_device((uint8_t *)bda);
+#endif
+#if CONFIG_BT_BLE_ENABLED
+    if (is_ble_bonded(bda))
+        esp_ble_remove_bond_device((uint8_t *)bda);
+#endif
 }
 
 esp_err_t gap_clear_all_bonds(void)
