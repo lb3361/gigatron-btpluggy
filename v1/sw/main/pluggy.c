@@ -12,6 +12,7 @@
 #include "keyboard.h"
 
 #include "esp_log.h"
+#include "esp_bt_defs.h"
 #include "driver/rmt_rx.h"
 #include "soc/soc.h"
 
@@ -827,6 +828,7 @@ static void help_page_bt(help_screen_t *s)
         char xport = d->ble ? 'l' : 'b';
         snprintf(text, sizeof text, "%c%c%c %s",
                  d->connected ? '*' : ' ', kind, xport, d->name);
+        ESP_LOGI(TAG,"help: bda " ESP_BD_ADDR_STR, ESP_BD_ADDR_HEX(d->bda));
         help_line(s, text);
     }
     help_line(s, "[Ctrl+F1 for next page]");

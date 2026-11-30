@@ -50,7 +50,7 @@ extern const gp_profile_t GP_PROFILE_XBOX;
 extern const gp_profile_t GP_PROFILE_NINTENDO;
 extern const gp_profile_t GP_PROFILE_PLAYSTATION;
 extern const gp_profile_t GP_PROFILE_8BITDO;
-extern const gp_profile_t GP_PROFILE_GENERIC;
+extern const gp_profile_t GP_PROFILE_ANDROID;
 
 /* ── callback ─────────────────────────────────────────────────────── */
 

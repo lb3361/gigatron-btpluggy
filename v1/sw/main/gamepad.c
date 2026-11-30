@@ -358,16 +358,13 @@ const gp_state_t *gamepad_get_state(const gamepad_t *gp)
  * ║  standard HID report parser and are not handled here.              ║
  * ╚════════════════════════════════════════════════════════════════════╝ */
 
-/* ── Generic (fallback for unknown devices) ──────────────────────── */
 
-/* Common dinput layout (many third-party and Android gamepads):
- *   Btn1=A Btn2=B Btn3=X Btn4=Y L1=5 R1=6 L2=7 R2=8
- *   Select=9 Start=10 L3=11 R3=12
- * Also works for: Google Stadia (standard HID, Android-like). */
-const gp_profile_t GP_PROFILE_GENERIC = {
-    .name = "Generic",
-    .map  = { [GP_BTN_A] = 0, [GP_BTN_B] = 1,
-              [GP_BTN_START] = 8, [GP_BTN_SELECT] = 9 },
+/* ── Generic Android ──────────────────────────────────────────────── */
+
+const gp_profile_t GP_PROFILE_ANDROID = {
+    .name = "Android",
+    .map  = { [GP_BTN_A] = 1, [GP_BTN_B] = 0,
+              [GP_BTN_START] = 11, [GP_BTN_SELECT] = 10 },
 };
 
 /* ── Xbox ─────────────────────────────────────────────────────────── */
@@ -476,6 +473,7 @@ const gp_profile_t GP_PROFILE_8BITDO = {
               [GP_BTN_START] = 11, [GP_BTN_SELECT] = 10 },
 };
 
+
 /* ── VID/PID table ────────────────────────────────────────────────── */
 
 typedef struct {
@@ -487,8 +485,9 @@ typedef struct {
 /* PID 0x0000 is a catch-all: matches any PID for that VID.
  * Exact PID entries are checked first (two-pass lookup). */
 static const vid_pid_entry_t s_vid_pid_table[] = {
+
     /* ── VID-only catch-alls (all PIDs for this vendor) ──────────────── */
-    { 0x045E, 0x0000, &GP_PROFILE_XBOX },       /* Microsoft */
+    { 0x045E, 0x0000, &GP_PROFILE_XBOX },        /* Microsoft */
     { 0x054C, 0x0000, &GP_PROFILE_PLAYSTATION }, /* Sony (DS4/DS5) */
     { 0x057E, 0x0000, &GP_PROFILE_NINTENDO },    /* Nintendo */
     { 0x2DC8, 0x0000, &GP_PROFILE_8BITDO },      /* 8BitDo */
@@ -496,13 +495,15 @@ static const vid_pid_entry_t s_vid_pid_table[] = {
     { 0x0955, 0x0000, &GP_PROFILE_XBOX },        /* Nvidia (Shield) */
     { 0x1038, 0x0000, &GP_PROFILE_XBOX },        /* SteelSeries (Nimbus etc) */
     { 0x0F0D, 0x0000, &GP_PROFILE_NINTENDO },    /* HORI (Nintendo pads) */
-    { 0x18D1, 0x0000, &GP_PROFILE_GENERIC },     /* Google (Stadia) */
-    { 0x1532, 0x0000, &GP_PROFILE_XBOX },        /* Razer */
+    { 0x1532, 0x0000, &GP_PROFILE_PLAYSTATION }, /* Razer */
     { 0x24C6, 0x0000, &GP_PROFILE_XBOX },        /* PowerA (Xbox pads) */
 
     /* ── PID-specific overrides (3rd-party VIDs with mixed profiles) ── */
     { 0x0E6F, 0x0186, &GP_PROFILE_NINTENDO },    /* PDP Afterglow Wireless */
     { 0x1949, 0x041A, &GP_PROFILE_XBOX },        /* Amazon Luna */
+    { 0x1532, 0x0a14, &GP_PROFILE_XBOX },        /* Razer Wolverine */
+    { 0x1532, 0x0a15, &GP_PROFILE_XBOX },        /* Razer Wolverine */
+
     /* Note: 8BitDo in Switch mode spoofs 057E:2009 (Nintendo catch-all) */
 };
 
@@ -524,7 +525,7 @@ static const gp_profile_t *lookup_profile(uint16_t vid, uint16_t pid)
             s_vid_pid_table[i].pid == 0)
             return s_vid_pid_table[i].profile;
     }
-    return &GP_PROFILE_GENERIC;
+    return &GP_PROFILE_ANDROID;
 }
 
 /* Local Variables: */
