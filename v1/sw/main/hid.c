@@ -159,8 +159,9 @@ static void hidh_event_handler(void *arg, esp_event_base_t base,
                 break;
             } else {
                 ESP_LOGI(TAG, "Unrecognized as keyboard or gamepad");
-                gap_remove_bond(bda);
                 esp_hidh_dev_close(p->open.dev);
+                if (cdev)
+                    gap_remove_bond(bda);
             }
         }
         ESP_LOGE(TAG, "OPEN FAILED: status=%d", p->open.status);
