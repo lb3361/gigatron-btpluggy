@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "esp_check.h"
 #include "esp_system.h"
+#include "stack/btm_api.h"
 #include <string.h>
 
 #if CONFIG_BT_BLE_ENABLED
@@ -14,6 +15,25 @@
 #endif
 
 static const char *TAG = "HID";
+
+/* BR/EDR gamepads pick a tight sniff interval (or stay active) when they
+ * come up alone, starving BLE links sharing the radio.  Force a wider sniff
+ * as soon as the HID channel opens.  BTM_SetPowerMode with BTM_PM_MD_FORCE
+ * bypasses the BTA guard that refuses to renegotiate a pad-initiated sniff.
+ * min/max are in slots (625 us). */
+static void force_wide_sniff(const uint8_t *bda)
+{
+    tBTM_PM_PWR_MD md = {
+        .max     = 80,  /*  50 ms */
+        .min     = 40,   /* 25 ms */
+        .attempt = 4,
+        .timeout = 1,
+        .mode    = (tBTM_PM_MODE)(BTM_PM_MD_SNIFF | BTM_PM_MD_FORCE),
+    };
+    tBTM_STATUS st = BTM_SetPowerMode(BTM_PM_SET_ONLY_ID, (uint8_t *)bda, &md);
+    ESP_LOGI(TAG, "force sniff on " ESP_BD_ADDR_STR ": %d",
+             ESP_BD_ADDR_HEX(bda), st);
+}
 
 static hid_report_cb_t s_report_cb;
 static hid_connection_cb_t s_conn_cb;
@@ -153,6 +173,9 @@ static void hidh_event_handler(void *arg, esp_event_base_t base,
             esp_hidh_dev_dump(p->open.dev, stdout);
             connected_dev_t *cdev = track_connect(bda);
             if (cdev && setup_decoder(cdev, p->open.dev)) {
+                if (esp_hidh_dev_transport_get(p->open.dev) == ESP_HID_TRANSPORT_BT &&
+                    cdev->type == DEV_TYPE_GAMEPAD)
+                    force_wide_sniff(bda);
                 gap_report_hid_open(bda, true);
                 if (s_conn_cb)
                     s_conn_cb(p->open.dev, true);

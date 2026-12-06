@@ -1,0 +1,123 @@
+diff --git a/components/bt/host/bluedroid/stack/btm/btm_acl.c b/components/bt/host/bluedroid/stack/btm/btm_acl.c
+index cc22fb5e4e8..4728650ada7 100644
+--- a/components/bt/host/bluedroid/stack/btm/btm_acl.c
++++ b/components/bt/host/bluedroid/stack/btm/btm_acl.c
+@@ -50,6 +50,11 @@
+ //#include "bt_utils.h"
+ #include "osi/list.h"
+ #include "bta_dm_gap.h"
++/* btpluggy: settle delay for the post-connection feature read */
++#include "osi/alarm.h"
++#include "osi/thread.h"
++
++extern void *btu_thread;
+ 
+ static void btm_read_remote_features (UINT16 handle);
+ static void btm_read_remote_ext_features (UINT16 handle, UINT8 page_number);
+@@ -420,10 +425,9 @@ void btm_acl_created (BD_ADDR bda, DEV_CLASS dc, UINT8 bdn[BTM_MAX_REM_BD_NAME_L
+         }
+ 
+         /* if BR/EDR do something more */
+-        if (transport == BT_TRANSPORT_BR_EDR) {
+-            btsnd_hcic_read_rmt_clk_offset (p->hci_handle);
+-            btsnd_hcic_rmt_ver_req (p->hci_handle);
+-        }
++        /* btpluggy: the clk-offset / version-request / feature-read burst is
++         * deferred to btm_rmt_feat_settle_send() (see btm_read_remote_features)
++         * so the peer can resync after an accept-time role switch. */
+         p_dev_rec = btm_find_dev_by_handle (hci_handle);
+ 
+ #if (BLE_INCLUDED == TRUE)
+@@ -1177,7 +1181,22 @@ void btm_process_remote_ext_features (tACL_CONN *p_acl_cb, UINT8 num_read_pages)
+ ** Returns          void
+ **
+ *******************************************************************************/
+-void btm_read_remote_features (UINT16 handle)
++/* btpluggy: after an accept-time role switch the peer controller is still
++ * resynchronising to our clock; a Read Remote Features sent immediately is
++ * dropped, the link then stalls until the supervision timeout.  Defer the
++ * first request per link by BTM_ACL_RMT_FEAT_SETTLE_MS.  Only one BR/EDR
++ * connection is ever in flight, so a single static context is enough. */
++#define BTM_ACL_RMT_FEAT_SETTLE_MS 1000
++
++typedef struct {
++    UINT16 handle;
++    BOOLEAN deferred;   /* a request is pending for this handle */
++    osi_alarm_t *alarm;
++} tBTM_RMT_FEAT_SETTLE;
++
++static tBTM_RMT_FEAT_SETTLE btm_rmt_feat_settle;
++
++static void btm_rmt_feat_settle_send(UINT16 handle)
+ {
+     tACL_CONN   *p_acl_cb;
+ 
+@@ -1189,6 +1208,17 @@ void btm_read_remote_features (UINT16 handle)
+ 	return;
+     }
+ 
++    /* BR/EDR companion commands of the feature read; moved here from
++     * btm_acl_created so the whole post-connection burst waits for the
++     * peer to resync after an accept-time role switch.  A command lost
++     * mid-resync also stalls the HCI command-credit window. */
++# if BLE_INCLUDED == TRUE
++    if (p_acl_cb->transport == BT_TRANSPORT_BR_EDR)
++# endif
++      {
++        btsnd_hcic_read_rmt_clk_offset (handle);
++        btsnd_hcic_rmt_ver_req (handle);
++      }
+     p_acl_cb->num_read_pages = 0;
+     memset (p_acl_cb->peer_lmp_features, 0, sizeof(p_acl_cb->peer_lmp_features));
+ 
+@@ -1197,6 +1227,50 @@ void btm_read_remote_features (UINT16 handle)
+     btsnd_hcic_rmt_features_req (handle);
+ }
+ 
++/* Runs in the BTU task (posted from the alarm callback below). */
++static void btm_rmt_feat_settle_post(void *data)
++{
++    UINT16 handle = (UINT16) (uint32_t) data;
++
++    if (!btm_rmt_feat_settle.deferred || btm_rmt_feat_settle.handle != handle) {
++        BTM_TRACE_ERROR("btpluggy settle: cancelled, hdl 0x%x\n", handle);
++        return;
++    }
++    btm_rmt_feat_settle.deferred = FALSE;
++    BTM_TRACE_ERROR("btpluggy settle: read remote features, hdl 0x%x\n", handle);
++    btm_rmt_feat_settle_send(handle);
++}
++
++/* Runs in the BTC task when the alarm fires. */
++static void btm_rmt_feat_settle_alarm_cb(void *context)
++{
++    tBTM_RMT_FEAT_SETTLE *p = (tBTM_RMT_FEAT_SETTLE *) context;
++    UINT16 handle = p->handle;
++
++    osi_alarm_free(p->alarm);
++    p->alarm = NULL;
++    osi_thread_post((osi_thread_t *) btu_thread, btm_rmt_feat_settle_post,
++                    (void *) (uint32_t) handle, 0, OSI_THREAD_MAX_TIMEOUT);
++}
++
++void btm_read_remote_features (UINT16 handle)
++{
++    if (!btm_rmt_feat_settle.deferred) {
++        btm_rmt_feat_settle.handle = handle;
++        btm_rmt_feat_settle.alarm = osi_alarm_new("rmt_feat",
++                btm_rmt_feat_settle_alarm_cb, &btm_rmt_feat_settle, 0);
++        if (btm_rmt_feat_settle.alarm != NULL) {
++            btm_rmt_feat_settle.deferred = TRUE;
++            BTM_TRACE_ERROR("btpluggy settle: defer read remote features %d ms, hdl 0x%x\n",
++                    BTM_ACL_RMT_FEAT_SETTLE_MS, handle);
++            osi_alarm_set(btm_rmt_feat_settle.alarm, BTM_ACL_RMT_FEAT_SETTLE_MS);
++            return;
++        }
++        BTM_TRACE_ERROR("btpluggy settle: no alarm, sending immediately, hdl 0x%x\n", handle);
++    }
++    btm_rmt_feat_settle_send(handle);
++}
++
+ 
+ /*******************************************************************************
+ **

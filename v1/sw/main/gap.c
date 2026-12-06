@@ -307,8 +307,8 @@ static void bt_gap_event_handler(esp_bt_gap_cb_event_t event,
             && s_state == S_IDLE ) {
             ESP_LOGI(TAG, "BT reconnection " ESP_BD_ADDR_STR,
                      ESP_BD_ADDR_HEX(param->acl_conn_cmpl_stat.bda));
-            /* pause ble activity to possibly help */
-            s_pause_ble_scans = 20;
+            /* pause ble activity to possibly help. half seconds. */
+            s_pause_ble_scans = 3;
         }
         break;
 
