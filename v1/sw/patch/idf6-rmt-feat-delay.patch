@@ -1,5 +1,5 @@
 diff --git a/components/bt/host/bluedroid/stack/btm/btm_acl.c b/components/bt/host/bluedroid/stack/btm/btm_acl.c
-index cc22fb5e4e8..4728650ada7 100644
+index cc22fb5..4ccf2f0 100644
 --- a/components/bt/host/bluedroid/stack/btm/btm_acl.c
 +++ b/components/bt/host/bluedroid/stack/btm/btm_acl.c
 @@ -50,6 +50,11 @@
@@ -28,7 +28,7 @@ index cc22fb5e4e8..4728650ada7 100644
          p_dev_rec = btm_find_dev_by_handle (hci_handle);
  
  #if (BLE_INCLUDED == TRUE)
-@@ -1177,7 +1181,22 @@ void btm_process_remote_ext_features (tACL_CONN *p_acl_cb, UINT8 num_read_pages)
+@@ -1177,7 +1181,24 @@ void btm_process_remote_ext_features (tACL_CONN *p_acl_cb, UINT8 num_read_pages)
  ** Returns          void
  **
  *******************************************************************************/
@@ -38,7 +38,9 @@ index cc22fb5e4e8..4728650ada7 100644
 + * dropped, the link then stalls until the supervision timeout.  Defer the
 + * first request per link by BTM_ACL_RMT_FEAT_SETTLE_MS.  Only one BR/EDR
 + * connection is ever in flight, so a single static context is enough. */
-+#define BTM_ACL_RMT_FEAT_SETTLE_MS 1000
++#ifndef BTM_ACL_RMT_FEAT_SETTLE_MS
++# define BTM_ACL_RMT_FEAT_SETTLE_MS 1000
++#endif
 +
 +typedef struct {
 +    UINT16 handle;
@@ -52,7 +54,7 @@ index cc22fb5e4e8..4728650ada7 100644
  {
      tACL_CONN   *p_acl_cb;
  
-@@ -1189,6 +1208,17 @@ void btm_read_remote_features (UINT16 handle)
+@@ -1189,6 +1210,17 @@ void btm_read_remote_features (UINT16 handle)
  	return;
      }
  
@@ -70,7 +72,7 @@ index cc22fb5e4e8..4728650ada7 100644
      p_acl_cb->num_read_pages = 0;
      memset (p_acl_cb->peer_lmp_features, 0, sizeof(p_acl_cb->peer_lmp_features));
  
-@@ -1197,6 +1227,50 @@ void btm_read_remote_features (UINT16 handle)
+@@ -1197,6 +1229,50 @@ void btm_read_remote_features (UINT16 handle)
      btsnd_hcic_rmt_features_req (handle);
  }
  
